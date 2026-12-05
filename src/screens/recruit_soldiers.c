@@ -183,6 +183,16 @@ static int poll_idle_input(void) {
         s_cursor = l.cursor;
         if (ev == SEL_CONFIRM) return row + 1;
     }
+    if (!CL_IS_MODERN && s_pool_count > 0) {
+        if (s_cursor < 0 || s_cursor >= s_pool_count) s_cursor = 0;
+        if (input_key_pressed(KEY_UP) || input_key_pressed(KEY_KP_8)) {
+            s_cursor = (s_cursor - 1 + s_pool_count) % s_pool_count;
+        } else if (input_key_pressed(KEY_DOWN) || input_key_pressed(KEY_KP_2)) {
+            s_cursor = (s_cursor + 1) % s_pool_count;
+        } else if (input_key_pressed(KEY_ENTER) || input_key_pressed(KEY_KP_ENTER)) {
+            return s_cursor + 1;
+        }
+    }
     for (int i = 0; i < 5; i++) {
         if (input_key_pressed(KEY_A + i)) return i + 1;
     }
@@ -410,7 +420,8 @@ void screen_recruit_soldiers_draw(const Game *g, const Sprites *s) {
                     s_whom == 0 && s_cursor == i, PAL_CLR(WHITE), PAL_CLR(DBLUE),
                     (s_whom == 0 && !unreachable) ? TOUCH_LIST_RECRUIT : 0, i);
         } else {
-            bfont_draw(line, tx, troop_ty + i * row_h, PAL_CLR(WHITE));
+            Color fg = (s_whom == 0 && s_cursor == i) ? PAL_CLR(YELLOW) : PAL_CLR(WHITE);
+            bfont_draw(line, tx, troop_ty + i * row_h, fg);
             // Touch: rows answer to their letters (only while idle -- during
             // count entry the digit pad owns input).
             if (s_whom == 0 && !unreachable)

@@ -5,6 +5,7 @@
 
 #if defined(__EMSCRIPTEN__)
 #include <emscripten.h>
+#include "input_host.h"
 #endif
 
 // Thin pass-through wrappers around raylib time/window calls.
@@ -40,6 +41,27 @@ void frame_host_yield(void) {
 #endif
 }
 
+#if defined(__EMSCRIPTEN__)
+EM_JS(int, ob_web_target_w, (void), { return window.__ob_canvas_w | 0; });
+EM_JS(int, ob_web_target_h, (void), { return window.__ob_canvas_h | 0; });
+EM_JS(int, ob_web_coarse_pointer, (void), { return window.__ob_coarse | 0; });
+
+// Keep the WebGL backing buffer matched to the canvas's live CSS box times
+// devicePixelRatio (capped at 3). raylib's EmscriptenResizeCallback sizes the
+// canvas in unscaled CSS pixels and enforces screenMin, which clips small
+// mobile viewports and blurs Retina displays; calling SetWindowSize here keeps
+// GetScreenWidth()/Height() in device pixels while web/shell.html pins the
+// canvas CSS size to the safe visual viewport.
+static void web_sync_canvas_size(void) {
+    int target_w = ob_web_target_w();
+    int target_h = ob_web_target_h();
+    if (target_w > 0 && target_h > 0 &&
+        (target_w != GetScreenWidth() || target_h != GetScreenHeight())) {
+        SetWindowSize(target_w, target_h);
+    }
+}
+#endif
+
 void frame_host_end_frame(void) {
     gfx_frame_end();
     frame_host_yield();
@@ -48,6 +70,11 @@ void frame_host_end_frame(void) {
     // has registered its regions, and any key injected now is a clean edge
     // for the read at the top of the next loop iteration.
     touch_frame();
+#if defined(__EMSCRIPTEN__)
+    // Sync after touch_frame() so taps on the frame just drawn resolve against
+    // the exact backing dimensions that frame was presented with.
+    web_sync_canvas_size();
+#endif
 }
 
 // ---- the window -----------------------------------------------------------
@@ -90,6 +117,10 @@ void frame_host_window_open(int w, int h, const char *title) {
     SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_MSAA_4X_HINT);
     InitWindow(w, h, title);
     s_set_w = w; s_set_h = h;
+#if defined(__EMSCRIPTEN__)
+    web_sync_canvas_size();
+    if (ob_web_coarse_pointer()) input_host_force_touch();
+#endif
 #endif
     HideCursor();
     SetTargetFPS(60);
@@ -98,7 +129,12 @@ void frame_host_window_open(int w, int h, const char *title) {
 
 void frame_host_window_close(void) { CloseWindow(); }
 
-void frame_host_window_min_size(int w, int h) { SetWindowMinSize(w, h); }
+void frame_host_window_min_size(int w, int h) {
+    SetWindowMinSize(w, h);
+#if defined(__EMSCRIPTEN__)
+    web_sync_canvas_size();
+#endif
+}
 void frame_host_window_size_set(int w, int h) { SetWindowSize(w, h); }
 
 int  frame_host_window_width(void)  { return GetScreenWidth(); }

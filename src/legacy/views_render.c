@@ -813,13 +813,14 @@ static void draw_spells(const Game *g) {
 
     int row_y = head_y + GH + 4;
     int row_h = GH + CL_UI;
+    int cursor = views_spells_casting() ? views_spells_cursor() : -1;
     for (int i = 0; i < 7; i++) {
         const SpellDef *sc = spell_by_index(i);
         const SpellDef *sa = spell_by_index(i + 7);
         int cc = g->spells.counts[i];
         int ca = g->spells.counts[i + 7];
-        Color lc = (cc > 0) ? PAL_CLR(WHITE) : PAL_CLR(DGREY);
-        Color rc = (ca > 0) ? PAL_CLR(WHITE) : PAL_CLR(DGREY);
+        Color lc = (cursor == i)     ? PAL_CLR(YELLOW) : (cc > 0) ? PAL_CLR(WHITE) : PAL_CLR(DGREY);
+        Color rc = (cursor == 7 + i) ? PAL_CLR(YELLOW) : (ca > 0) ? PAL_CLR(WHITE) : PAL_CLR(DGREY);
 
         char buf[64];
         if (sc) {

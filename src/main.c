@@ -1132,10 +1132,10 @@ title:;
                 if (spell_idx >= 0) {
                     dispatch_adventure_spell(&game, spell_idx);
                 }
-            } else if ((!CL_IS_MODERN || !views_spells_casting()) && ui_any_key_pressed()) {
-                // Legacy, or only looking: any other key closes. Modern casting
-                // keeps its keys -- the arrows move the cursor and Escape closes
-                // (views_spells_update), so an arrow never closes the list.
+            } else if (!views_spells_casting() && ui_any_key_pressed()) {
+                // Only looking (not casting): any other key closes. While
+                // casting, arrows move the cursor and Escape closes inside
+                // views_spells_update(), so an arrow never closes the list.
                 views_dismiss();
             }
         } else if (views_active() == VIEW_GATE) {
@@ -1173,14 +1173,23 @@ title:;
             // (run_audience_dialog -> open_dialog) is handled by the
             // downstream dialog branch instead -- dialog has its own
             // SPACE-to-advance flow over the persistent backdrop.
-            // Modern: up/down and Enter or a tap pick a row; A and B act
-            // directly in both modes.
+            // Up/Down + Enter pick a row; A and B act directly; ESC exits.
+            touch_request(TOUCH_CHROME_BACK);
             int pick = -1;
             {
                 SelList l = { 2, screen_home_castle_cursor() };
                 int row = -1;
                 if (sel_input(&l, TOUCH_LIST_CASTLE, 0, &row) == SEL_CONFIRM) pick = row;
                 screen_home_castle_set_cursor(l.cursor);
+            }
+            if (!CL_IS_MODERN) {
+                int cur = screen_home_castle_cursor();
+                if (input_key_pressed(KEY_UP) || input_key_pressed(KEY_KP_8) ||
+                    input_key_pressed(KEY_DOWN) || input_key_pressed(KEY_KP_2)) {
+                    screen_home_castle_set_cursor((cur + 1) % 2);
+                } else if (input_key_pressed(KEY_ENTER) || input_key_pressed(KEY_KP_ENTER)) {
+                    pick = cur;
+                }
             }
             if (input_key_pressed(KEY_ESCAPE) || gamepad_pressed_cancel()) {
                 views_dismiss();
@@ -1209,14 +1218,15 @@ title:;
             // SPACE toggles GARRISON/REMOVE; A..E moves the chosen
             // slot via GameGarrisonTroop / GameUngarrisonTroop. ESC
             // returns to the overworld.
+            touch_request(TOUCH_CHROME_BACK);
             if (input_key_pressed(KEY_ESCAPE) || gamepad_pressed_cancel()) {
                 views_dismiss();
                 pending_castle_id[0] = '\0';
             } else if (input_key_pressed(KEY_SPACE)) {
                 screen_own_castle_toggle_mode();
             } else {
-                // Modern: up/down move the slot cursor and Enter or a tap
-                // acts on it; the letters act directly in both modes.
+                // Up/down move the slot cursor and Enter acts on it;
+                // the letters A..E act directly in both modes.
                 // Row 0 is the Garrison / Remove mode, rows 1-5 the slots.
                 int chosen = -1;
                 {
@@ -1227,6 +1237,17 @@ title:;
                     if (ev == SEL_CONFIRM) {
                         if (row == 0) screen_own_castle_toggle_mode();
                         else          chosen = row - 1;
+                    }
+                }
+                if (!CL_IS_MODERN) {
+                    int cur = screen_own_castle_cursor();
+                    if (input_key_pressed(KEY_UP) || input_key_pressed(KEY_KP_8)) {
+                        screen_own_castle_set_cursor((cur + 5) % 6);
+                    } else if (input_key_pressed(KEY_DOWN) || input_key_pressed(KEY_KP_2)) {
+                        screen_own_castle_set_cursor((cur + 1) % 6);
+                    } else if (input_key_pressed(KEY_ENTER) || input_key_pressed(KEY_KP_ENTER)) {
+                        if (cur == 0) screen_own_castle_toggle_mode();
+                        else          chosen = cur - 1;
                     }
                 }
                 for (int k = 0; k < 5; k++) {
@@ -1398,6 +1419,7 @@ title:;
                 map_tap_cell(&game, &map, &cx, &cy);
                 ui_map(CL_MAP_X, CL_MAP_Y, CL_MAP_W, CL_MAP_H, cx, cy,
                        CL_TILE_W, CL_TILE_H, 0);
+                touch_request(TOUCH_CHROME_OVERWORLD);
             }
             InputState in = input_poll();
             // The rail's tap, if any, is the frame's action: it fires the

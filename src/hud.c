@@ -207,13 +207,20 @@ void hud_draw(const Game *g, const Sprites *s) {
 
     if (!CL_IS_MODERN) {
         // Legacy: the original's five framed panels -- contract, siege,
-        // magic, puzzle, gold.
+        // magic, puzzle, gold. Make them tappable on the overworld too.
+        bool page = views_active() != VIEW_NONE || dialog_is_active() || prompt_is_active();
+        int y0 = y;
         contract_tile(g, s, x, y, true);   y += CL_TILE_H;
         siege_tile(g, s, x, y, true);      y += CL_TILE_H;
         magic_tile(g, s, x, y, true);      y += CL_TILE_H;
         hud_draw_puzzle_tile(g, s, x, y, true);
         y += CL_TILE_H;
         gold_tile(g, s, x, y, true);
+        if (!page) {
+            static const int keys[5] = { KEY_I, KEY_V, KEY_U, KEY_P, KEY_V };
+            for (int i = 0; i < 5; i++)
+                ui_tile(x, y0 + i * CL_TILE_H, CL_SIDEBAR_W, CL_TILE_H, keys[i]);
+        }
         return;
     }
 

@@ -5,6 +5,7 @@
 #include "ui.h"
 #include "select.h"
 #include "touch.h"
+#include "uitouch.h"
 #include "palette.h"
 #include "bfont.h"
 #include "views.h"
@@ -148,7 +149,8 @@ void screen_own_castle_draw(const Game *g, const Sprites *s) {
         sel_row(x, ty, w, row_h, tx, mode_label, s_cursor == 0,
                 PAL_CLR(WHITE), PAL_CLR(DBLUE), TOUCH_LIST_CASTLE, 0);
     } else {
-        bfont_draw(mode_label, tx, ty, PAL_CLR(WHITE));
+        bfont_draw(mode_label, tx, ty, s_cursor == 0 ? PAL_CLR(YELLOW) : PAL_CLR(WHITE));
+        ui_tile(x, ty, w, row_h, KEY_SPACE);
     }
     ty += row_h + 1;   // small gap
 
@@ -185,7 +187,8 @@ void screen_own_castle_draw(const Game *g, const Sprites *s) {
         } else {
             if (id) snprintf(line, sizeof(line), "%c) %-11s%d", 'A' + i, name, count);
             else    snprintf(line, sizeof(line), "%c) %-11s-", 'A' + i, name);
-            bfont_draw(line, tx, ty, PAL_CLR(WHITE));
+            bfont_draw(line, tx, ty, (s_cursor == i + 1) ? PAL_CLR(YELLOW) : PAL_CLR(WHITE));
+            ui_tile(x, ty, w, row_h, KEY_A + i);
         }
         ty += row_h;
     }

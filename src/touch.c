@@ -29,6 +29,7 @@ typedef struct {
     bool priority;                // chrome: beats a squarely-hit world region
     int key;                      // REGION_SCREEN / REGION_WINDOW
     bool is_char;                 // REGION_WINDOW: inject as char, not key
+    bool repeat;                  // REGION_WINDOW: hold-to-repeat (D-pad arrows)
     int tile_w, tile_h;           // REGION_MAP: the cell a tap steps from
     int cell_x, cell_y;
     int center_key;
@@ -309,6 +310,12 @@ static Hit resolve(const Region *regs, int n, const PageTap *page, int any_key, 
     return h;
 }
 
+#if defined(__EMSCRIPTEN__)
+// Internal sentinel key for toggling the mobile web "More" command drawer.
+#define TOUCH_KEY_TOGGLE_MORE (-100)
+static bool s_more_open;
+#endif
+
 // Resolve a tap at window position (wx,wy). Chrome buttons sit on top, then
 // design-space regions, then the page, then the any-key fallback. `*was_map`
 // reports a map viewport hit so the caller can arm hold-to-repeat.
@@ -318,8 +325,19 @@ static void resolve_tap(int wx, int wy, bool *was_map) {
     for (int i = 0; i < s_region_count; i++) {
         const Region *r = &s_regions[i];
         if (r->kind != REGION_WINDOW || !rect_has(r, wx, wy)) continue;
+#if defined(__EMSCRIPTEN__)
+        if (r->key == TOUCH_KEY_TOGGLE_MORE) {
+            s_more_open = !s_more_open;
+            return;
+        }
+        if (s_more_open) {
+            s_more_open = false;
+            if (r->key == KEY_ESCAPE) return;
+        }
+#endif
         if (r->is_char) input_host_inject_char(r->key);
         else            input_host_inject_key(r->key);
+        if (r->repeat) *was_map = true;
         return;
     }
 
@@ -531,8 +549,63 @@ int touch_unit_design(void) {
     return u < 1 ? 1 : u;
 }
 
+#if defined(__EMSCRIPTEN__)
+static bool pad_is_pressed(int x, int y, int w, int h) {
+    int tx, ty;
+    if (!input_touch_down(&tx, &ty)) return false;
+    return tx >= x && ty >= y && tx < x + w && ty < y + h;
+}
+
+// Styled rounded button used across the mobile web control deck.
+// tone: 0 = default, 1 = primary (ENTER/active), 2 = back/cancel (ESC active),
+//       3 = muted (ESC idle).
+static void web_button(int x, int y, int w, int h,
+                       const char *label, int key, bool is_char, int tone) {
+    bool hot = pad_is_pressed(x, y, w, h);
+    Color bg, bdr, fg;
+    if (hot) {
+        bg  = (Color){ 72, 78, 102, 245 };
+        bdr = (Color){ 215, 220, 245, 255 };
+        fg  = (Color){ 255, 255, 255, 255 };
+    } else if (tone == 1) {
+        bg  = (Color){ 44, 46, 58, 240 };
+        bdr = (Color){ 195, 170, 95, 255 };
+        fg  = (Color){ 245, 242, 225, 255 };
+    } else if (tone == 2) {
+        bg  = (Color){ 48, 36, 42, 235 };
+        bdr = (Color){ 170, 115, 120, 255 };
+        fg  = (Color){ 240, 225, 228, 255 };
+    } else if (tone == 3) {
+        bg  = (Color){ 26, 28, 36, 200 };
+        bdr = (Color){ 75, 78, 95, 210 };
+        fg  = (Color){ 140, 145, 165, 220 };
+    } else {
+        bg  = (Color){ 36, 38, 48, 235 };
+        bdr = (Color){ 115, 120, 145, 255 };
+        fg  = (Color){ 232, 234, 242, 255 };
+    }
+    gfx_rect_rounded(x, y, w, h, 0.22f, 6, bg);
+    gfx_rect_rounded_lines(x, y, w, h, 0.22f, 6, bdr);
+
+    int fs = h * 42 / 100;
+    if (fs < 10) fs = 10;
+    int tw = gfx_label_width(label, fs);
+    while (tw > w - 12 && fs > 8) { fs -= 2; tw = gfx_label_width(label, fs); }
+    gfx_label(label, x + (w - tw) / 2, y + (h - fs) / 2, fs, fg);
+
+    Region r = { 0 };
+    r.kind = REGION_WINDOW;
+    r.x = x; r.y = y; r.w = w; r.h = h;
+    r.key = key; r.is_char = is_char;
+    add_region(r);
+}
+#endif
+
 static void chrome_button(int x, int y, int w, int h,
                           const char *label, int key, bool is_char) {
+#if defined(__EMSCRIPTEN__)
+    web_button(x, y, w, h, label, key, is_char, 0);
+#else
     gfx_rect(x, y, w, h, (Color){ 36, 36, 44, 230 });
     gfx_rect_lines(x, y, w, h, (Color){ 130, 130, 150, 255 });
     int fs = h / 2 < 10 ? 10 : h / 2;
@@ -546,7 +619,14 @@ static void chrome_button(int x, int y, int w, int h,
     r.x = x; r.y = y; r.w = w; r.h = h;
     r.key = key; r.is_char = is_char;
     add_region(r);
+#endif
 }
+
+#if defined(__EMSCRIPTEN__)
+// Lowest y-coordinate occupied by any contextual bar drawn below the game this
+// frame so the bottom handheld deck always sits cleanly underneath it.
+static int s_bar_bottom;
+#endif
 
 // Lay a button list out in rows across the bottom of the window. Prefers
 // the letterbox margin below the game; if there is none, overlays the
@@ -577,12 +657,45 @@ static void chrome_bar(const Button *btns, int count) {
         chrome_button(x0 + col * (bw + gap), y0 + row * (bh + gap),
                       bw, bh, btns[i].label, btns[i].key, false);
     }
+#if defined(__EMSCRIPTEN__)
+    {
+        int bottom = y0 + rows * (bh + gap);
+        if (bottom > s_bar_bottom) s_bar_bottom = bottom;
+    }
+#endif
 }
 
 static void chrome_corner(void) {
     int win_w = frame_host_window_width();
+    int win_h = frame_host_window_height();
     int u = touch_unit();
     int bw = u * 3 / 2, gap = u / 6;
+#if defined(__EMSCRIPTEN__)
+    // Portrait: ESC lives below the game inside the bottom deck (never above
+    // the game screen). When keyboard or digits hide the deck, place ESC
+    // cleanly right below the game screen.
+    if (win_h > win_w) {
+        if ((s_chrome & (TOUCH_CHROME_KEYBOARD | TOUCH_CHROME_DIGITS)) &&
+            (s_chrome & TOUCH_CHROME_BACK)) {
+            int gx, gy, gw, gh;
+            present_last_dst(&gx, &gy, &gw, &gh);
+            int margin_x = win_w / 18;
+            int y = gy + gh + gap;
+            if (s_bar_bottom > y) y = s_bar_bottom;
+            web_button(win_w - margin_x - bw, y, bw, u, "ESC", KEY_ESCAPE, false, 2);
+        }
+        return;
+    }
+    // Landscape: keep ESC/OK ergonomically at bottom-right under the thumb.
+    int x = win_w - bw - gap, y = win_h - u - gap;
+    if (s_chrome & TOUCH_CHROME_BACK) {
+        web_button(x, y, bw, u, "ESC", KEY_ESCAPE, false, 2);
+        x -= bw + gap;
+    }
+    if (s_chrome & TOUCH_CHROME_CONFIRM)
+        web_button(x, y, bw, u, "OK", KEY_ENTER, false, 1);
+#else
+    (void)win_h;
     int x = win_w - bw - gap, y = gap;
     if (s_chrome & TOUCH_CHROME_BACK) {
         chrome_button(x, y, bw, u, "ESC", KEY_ESCAPE, false);
@@ -590,6 +703,7 @@ static void chrome_corner(void) {
     }
     if (s_chrome & TOUCH_CHROME_CONFIRM)
         chrome_button(x, y, bw, u, "OK", KEY_ENTER, false);
+#endif
 }
 
 static void chrome_digits(void) {
@@ -599,8 +713,16 @@ static void chrome_digits(void) {
     };
     int bw = touch_unit(), gap = bw / 6;
     int win_w = frame_host_window_width(), win_h = frame_host_window_height();
-    int x0 = win_w - 3 * (bw + gap) - gap;
-    int y0 = win_h - 4 * (bw + gap) - gap;
+    int total_w = 3 * bw + 2 * gap;
+    int total_h = 4 * bw + 3 * gap;
+#if defined(__EMSCRIPTEN__)
+    int x0 = (win_h > win_w) ? (win_w - total_w) / 2
+                             : win_w - total_w - gap;
+    int y0 = win_h - total_h - (win_h > win_w ? bw * 3 / 4 : gap);
+#else
+    int x0 = win_w - total_w - gap;
+    int y0 = win_h - total_h - gap;
+#endif
     for (int r = 0; r < 4; r++) {
         for (int c = 0; c < 3; c++) {
             const char *l = labels[r][c];
@@ -619,10 +741,10 @@ static void chrome_keyboard(void) {
     int win_w = frame_host_window_width(), win_h = frame_host_window_height();
     int u = touch_unit();
     int gap = u / 6;
-    // Ten keys and eleven gaps across, but never below the touch unit: on a
-    // phone in landscape the width is generous and the unit is what decides.
+    // Ten keys and eleven gaps across; keep keys within the viewport width
+    // so narrow portrait screens never clip Q/P at the edges.
     int bw = (win_w - 11 * gap) / 10;
-    if (bw < u) bw = u;
+    if (bw < 16) bw = 16;
     int bh = u;
     int y0 = win_h - 4 * (bh + gap) - gap;
 
@@ -663,8 +785,237 @@ static void chrome_prompt_bar(void) {
     }
 }
 
+#if defined(__EMSCRIPTEN__)
+// Full overworld command drawer (3x4 grid): every remaining original King's
+// Bounty command accessible in one tap, auto-closing on selection.
+static void chrome_command_drawer(bool portrait) {
+    static const Button cmds[12] = {
+        { "Search", KEY_S }, { "Hero",  KEY_V }, { "Puzzle", KEY_P }, { "Contr", KEY_I },
+        { "Fly",    KEY_F }, { "Land",  KEY_L }, { "Sail",   KEY_N }, { "Week",  KEY_W },
+        { "Dism",   KEY_D }, { "Ctrl",  KEY_C }, { "Help",   KEY_O }, { "Close", TOUCH_KEY_TOGGLE_MORE },
+    };
+    int win_w = frame_host_window_width(), win_h = frame_host_window_height();
+    int gx, gy, gw, gh;
+    present_last_dst(&gx, &gy, &gw, &gh);
+    int u = touch_unit();
+    int gap = u / 6;
+
+    int cols = 4, rows = 3;
+    int margin_x = portrait ? win_w / 18 : win_w / 8;
+    int avail_w = win_w - 2 * margin_x;
+    int bw = (avail_w - (cols - 1) * gap) / cols;
+    int bh = portrait ? (u * 11 / 10) : u;
+    int grid_h = rows * bh + (rows - 1) * gap;
+
+    int y0;
+    if (portrait) {
+        y0 = s_bar_bottom + gap;
+        if (y0 < gy + gh + gap * 2) y0 = gy + gh + gap * 2;
+        if (y0 + grid_h > win_h - gap) {
+            bh = (win_h - y0 - gap - (rows - 1) * gap) / rows;
+            if (bh < 32) bh = 32;
+            grid_h = rows * bh + (rows - 1) * gap;
+        }
+    } else {
+        // Landscape overlay: dim panel centered on screen so every command
+        // (including Save/Map/Army/Magic) is reachable in landscape too.
+        int pad = gap * 2;
+        int panel_w = avail_w + 2 * pad;
+        int panel_h = grid_h + bh + gap + 2 * pad;
+        int px = (win_w - panel_w) / 2;
+        int py = (win_h - panel_h) / 2;
+        if (py < gap) py = gap;
+        gfx_rect_rounded(px, py, panel_w, panel_h, 0.08f, 6, (Color){ 14, 16, 22, 235 });
+        gfx_rect_rounded_lines(px, py, panel_w, panel_h, 0.08f, 6, (Color){ 115, 120, 145, 255 });
+        // Top row in landscape drawer: the 4 quick commands (Map/Army/Magic/Save)
+        static const Button quick[4] = {
+            { "Map", KEY_M }, { "Army", KEY_A }, { "Magic", KEY_U }, { "Save", KEY_Q },
+        };
+        int qy = py + pad;
+        for (int c = 0; c < 4; c++) {
+            web_button(margin_x + c * (bw + gap), qy, bw, bh,
+                       quick[c].label, quick[c].key, false, 1);
+        }
+        y0 = qy + bh + gap;
+    }
+
+    for (int i = 0; i < 12; i++) {
+        int r = i / cols, c = i % cols;
+        int tone = (i == 11) ? 2 : (i == 0) ? 1 : 0;
+        web_button(margin_x + c * (bw + gap), y0 + r * (bh + gap),
+                   bw, bh, cmds[i].label, cmds[i].key, false, tone);
+    }
+    int bottom = y0 + grid_h + gap;
+    if (bottom > s_bar_bottom) s_bar_bottom = bottom;
+}
+
+// Portrait contextual bar directly below the game frame:
+//   - Overworld: 5 quick buttons (Map, Army, Magic, Save, More)
+//   - Class select: Load Saved Game button (L)
+static void chrome_context_strip(void) {
+    int win_w = frame_host_window_width(), win_h = frame_host_window_height();
+    int gx, gy, gw, gh;
+    present_last_dst(&gx, &gy, &gw, &gh);
+    int u = touch_unit();
+    int gap = u / 6;
+
+    if (win_h > win_w) {
+        int margin_x = win_w / 18;
+        int y0 = gy + gh + gap * 2;
+        if (s_bar_bottom > y0) y0 = s_bar_bottom;
+
+        if (s_chrome & TOUCH_CHROME_OVERWORLD) {
+            static const Button quick[5] = {
+                { "Map",   KEY_M },
+                { "Army",  KEY_A },
+                { "Magic", KEY_U },
+                { "Save",  KEY_Q },
+                { "More",  TOUCH_KEY_TOGGLE_MORE },
+            };
+            int avail_w = win_w - 2 * margin_x;
+            int bw = (avail_w - 4 * gap) / 5;
+            int bh = u * 95 / 100;
+            for (int i = 0; i < 5; i++) {
+                int tone = (i == 4 && s_more_open) ? 1 : 0;
+                web_button(margin_x + i * (bw + gap), y0, bw, bh,
+                           quick[i].label, quick[i].key, false, tone);
+            }
+            s_bar_bottom = y0 + bh + gap;
+            if (s_more_open) chrome_command_drawer(true);
+            return;
+        }
+        if (s_chrome & TOUCH_CHROME_CLASS_SEL) {
+            int bw = (win_w - 2 * margin_x) * 60 / 100;
+            int bh = u;
+            int x0 = (win_w - bw) / 2;
+            web_button(x0, y0, bw, bh, "Load Saved Game", KEY_L, false, 1);
+            s_bar_bottom = y0 + bh + gap;
+            return;
+        }
+    } else {
+        // Landscape: place unobtrusive Menu / Load button in the bottom-left
+        // black margin (never covering the game screen).
+        int bw = u * 3 / 2;
+        int y = win_h - u - gap;
+        if ((s_chrome & TOUCH_CHROME_OVERWORLD) && gx >= bw + 2 * gap) {
+            web_button(gap, y, bw, u, s_more_open ? "Close" : "Menu",
+                       TOUCH_KEY_TOGGLE_MORE, false, s_more_open ? 2 : 0);
+            if (s_more_open) chrome_command_drawer(false);
+        } else if ((s_chrome & TOUCH_CHROME_CLASS_SEL) && gx >= bw + 2 * gap) {
+            web_button(gap, y, bw, u, "Load", KEY_L, false, 1);
+        }
+    }
+}
+
+static void pad_arrow_button(int x, int y, int sz, int dir, int key) {
+    bool hot = pad_is_pressed(x, y, sz, sz);
+    Color bg  = hot ? (Color){ 72, 78, 102, 245 }  : (Color){ 36, 38, 48, 235 };
+    Color bdr = hot ? (Color){ 215, 220, 245, 255 } : (Color){ 115, 120, 145, 255 };
+    Color fg  = hot ? (Color){ 255, 255, 255, 255 } : (Color){ 232, 234, 242, 255 };
+    gfx_rect_rounded(x, y, sz, sz, 0.22f, 6, bg);
+    gfx_rect_rounded_lines(x, y, sz, sz, 0.22f, 6, bdr);
+
+    float cx = (float)(x + sz / 2);
+    float cy = (float)(y + sz / 2);
+    float r  = (float)(sz * 22 / 100);
+    // CCW winding in screen coordinates (+y down) for raylib DrawTriangle.
+    if (dir == 0) {        // UP
+        gfx_triangle((Vector2){ cx, cy - r },
+                     (Vector2){ cx - r, cy + r },
+                     (Vector2){ cx + r, cy + r }, fg);
+    } else if (dir == 1) { // DOWN
+        gfx_triangle((Vector2){ cx - r, cy - r },
+                     (Vector2){ cx, cy + r },
+                     (Vector2){ cx + r, cy - r }, fg);
+    } else if (dir == 2) { // LEFT
+        gfx_triangle((Vector2){ cx - r, cy },
+                     (Vector2){ cx + r, cy + r },
+                     (Vector2){ cx + r, cy - r }, fg);
+    } else {               // RIGHT
+        gfx_triangle((Vector2){ cx + r, cy },
+                     (Vector2){ cx - r, cy - r },
+                     (Vector2){ cx - r, cy + r }, fg);
+    }
+
+    Region reg = { 0 };
+    reg.kind   = REGION_WINDOW;
+    reg.x = x; reg.y = y; reg.w = sz; reg.h = sz;
+    reg.key    = key;
+    reg.repeat = true;
+    add_region(reg);
+}
+
+// Portrait mobile web primary handheld deck:
+//   Left  : 4-way D-pad (Up/Down/Left/Right with hold-to-repeat)
+//   Right : ENTER (primary) stacked above ESC (back/cancel)
+// Hidden while keyboard, digits, or the More command drawer are open.
+static void chrome_portrait_pad(void) {
+    if (s_chrome & (TOUCH_CHROME_KEYBOARD | TOUCH_CHROME_DIGITS)) return;
+    if (s_more_open) return;
+    int win_w = frame_host_window_width(), win_h = frame_host_window_height();
+    if (win_h <= win_w) return;
+
+    int gx, gy, gw, gh;
+    present_last_dst(&gx, &gy, &gw, &gh);
+    int u = touch_unit();
+    int gap = u / 6;
+
+    int zone_top = gy + gh + gap * 2;
+    if (s_bar_bottom > zone_top) zone_top = s_bar_bottom + gap;
+    int margin_x = win_w / 18;
+    int margin_b = u * 3 / 4;
+    int zone_bot = win_h - margin_b;
+    int zone_h   = zone_bot - zone_top;
+    if (zone_h < u * 2) return;
+
+    int btn = u * 13 / 10;
+    int pgap = btn / 10;
+    int pad_sz = 3 * btn + 2 * pgap;
+    if (pad_sz > zone_h) {
+        btn = (zone_h * 10) / 32;
+        pgap = btn / 10;
+        pad_sz = 3 * btn + 2 * pgap;
+    }
+    int max_dpad = (win_w - 2 * margin_x) * 52 / 100;
+    if (pad_sz > max_dpad) {
+        btn = (max_dpad * 10) / 32;
+        pgap = btn / 10;
+        pad_sz = 3 * btn + 2 * pgap;
+    }
+    if (btn < 32) return;
+
+    int pad_x = margin_x;
+    int pad_y = zone_top + (zone_h - pad_sz) * 55 / 100;
+    if (pad_y < zone_top) pad_y = zone_top;
+    if (pad_y + pad_sz > zone_bot) pad_y = zone_bot - pad_sz;
+
+    // Subtle hub connecting the four D-pad directions visually.
+    gfx_rect_rounded(pad_x + btn + pgap, pad_y + btn + pgap, btn, btn,
+                     0.18f, 4, (Color){ 24, 26, 34, 195 });
+
+    pad_arrow_button(pad_x + btn + pgap,       pad_y,                    btn, 0, KEY_UP);
+    pad_arrow_button(pad_x + btn + pgap,       pad_y + 2 * (btn + pgap), btn, 1, KEY_DOWN);
+    pad_arrow_button(pad_x,                    pad_y + btn + pgap,       btn, 2, KEY_LEFT);
+    pad_arrow_button(pad_x + 2 * (btn + pgap), pad_y + btn + pgap,       btn, 3, KEY_RIGHT);
+
+    // Right column: ENTER on top, ESC cleanly below it (both aligned with D-pad).
+    int right_avail = win_w - margin_x - (pad_x + pad_sz) - margin_x;
+    int aw = btn * 19 / 10;
+    if (aw > right_avail) aw = right_avail;
+    if (aw >= btn) {
+        int ax = win_w - margin_x - aw;
+        int agap = pgap * 2;
+        int enter_h = (pad_sz - agap) * 56 / 100;
+        int esc_h   = pad_sz - agap - enter_h;
+        web_button(ax, pad_y, aw, enter_h, "ENTER", KEY_ENTER, false, 1);
+        int esc_tone = (s_chrome & TOUCH_CHROME_BACK) ? 2 : 3;
+        web_button(ax, pad_y + enter_h + agap, aw, esc_h, "ESC", KEY_ESCAPE, false, esc_tone);
+    }
+}
+#endif
+
 void touch_draw_chrome(void) {
-    if ((!s_chrome && !s_prompt_bar) || !input_touch_active()) return;
+    if (!input_touch_active()) return;
     // MODERN DRAWS NONE OF THIS. Every one of these is a window-pixel button
     // whose label goes through gfx_label, which is an empty stub on iOS: the
     // bars, the corner and the keyboard were blank boxes on the device.
@@ -672,6 +1023,12 @@ void touch_draw_chrome(void) {
     // rail, the rows, the letter grid -- all drawn in the buffer with the
     // pack's own font. Legacy keeps every one: it has no such screens.
     if (CL_IS_MODERN) return;
+#if !defined(__EMSCRIPTEN__)
+    if (!s_chrome && !s_prompt_bar) return;
+#else
+    s_bar_bottom = 0;
+    if (!(s_chrome & TOUCH_CHROME_OVERWORLD)) s_more_open = false;
+#endif
 
     if (s_chrome & TOUCH_CHROME_COMBAT) {
         static const Button btns[] = {
@@ -686,4 +1043,8 @@ void touch_draw_chrome(void) {
     if (s_chrome & TOUCH_CHROME_KEYBOARD) chrome_keyboard();
     chrome_prompt_bar();
     chrome_corner();
+#if defined(__EMSCRIPTEN__)
+    chrome_context_strip();
+    chrome_portrait_pad();
+#endif
 }

@@ -87,6 +87,8 @@ enum {
     TOUCH_CHROME_CONFIRM   = 1 << 3,   // Enter button, next to ESC
     TOUCH_CHROME_DIGITS    = 1 << 4,   // 0-9 / backspace / enter pad
     TOUCH_CHROME_KEYBOARD  = 1 << 5,   // A-Z keyboard for name entry
+    TOUCH_CHROME_OVERWORLD = 1 << 6,   // overworld quick bar + command drawer
+    TOUCH_CHROME_CLASS_SEL = 1 << 7,   // legacy class select: Load Saved Game button
 };
 void touch_request(unsigned chrome);
 

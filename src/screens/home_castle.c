@@ -21,6 +21,7 @@
 #include "palette.h"
 #include "select.h"
 #include "touch.h"
+#include "uitouch.h"
 #include "bfont.h"
 #include "views.h"
 #include "player_io.h"   // engine views route through the player-IO queue
@@ -146,7 +147,12 @@ void screen_home_castle_draw(const Game *g, const Sprites *s) {
         }
         line[n] = '\0';
         if (*p == '\n') p++;
-        bfont_draw(line, tx, ty, PAL_CLR(WHITE));
+        int opt = -1;
+        if ((line[0] == 'A' || line[0] == 'a') && line[1] == ')') opt = 0;
+        else if ((line[0] == 'B' || line[0] == 'b') && line[1] == ')') opt = 1;
+        Color fg = (opt >= 0 && opt == s_cursor) ? PAL_CLR(YELLOW) : PAL_CLR(WHITE);
+        bfont_draw(line, tx, ty, fg);
+        if (opt >= 0) ui_tile(x, ty, w, row_h, opt == 0 ? KEY_A : KEY_B);
         ty += row_h;
     }
 }
