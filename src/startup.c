@@ -659,11 +659,21 @@ static void draw_class_select(const Resources *res, const Sprites *sprites,
 
     if (!CL_IS_MODERN) {
         // Touch: the picker art shows the classes side by side, one column
-        // each; tapping a column picks that class (A-D).
-        if (picker_shown)
+        // each; tapping a column picks that class (A-D), and tapping the top
+        // bar loads a saved game (L). Left/Right + Enter highlight & pick too.
+        if (picker_shown) {
+            int cw = pw / n;
             for (int k = 0; k < n; k++)
-                ui_tile(px + k * (pw / n), py, pw / n, ph, KEY_A + k);
+                ui_tile(px + k * cw, py, cw, ph, KEY_A + k);
+            if (class_cursor >= 0 && class_cursor < n) {
+                int sx = px + class_cursor * cw;
+                int sy = py + 12 * CL_UI;
+                int sh = ph - 14 * CL_UI;
+                gfx_rect_lines(sx + 1, sy, cw - 2, sh, PAL_CLR(YELLOW));
+            }
+        }
         startup_bar(res->ui.startup_class_select_hint);
+        ui_tile(0, 0, CL_SCREEN_W, 12 * CL_UI, KEY_L);
         return;
     }
 
@@ -721,6 +731,7 @@ static bool run_class_select(const Resources *res,
 
     while (!frame_host_should_close()) {
         touch_request(TOUCH_CHROME_BACK);
+        if (!CL_IS_MODERN) touch_request(TOUCH_CHROME_CLASS_SEL);
         if (input_key_pressed(KEY_ESCAPE)) {
             // Modern: back to the title menu. Legacy: class select is the root.
             if (CL_IS_MODERN) {
@@ -763,6 +774,20 @@ static bool run_class_select(const Resources *res,
                 enter = (crow == 0) || enter;
             }
             if (enter && class_cursor >= 0) {
+                const ClassDef *c = class_by_index(class_cursor);
+                safe_copy(out->class_id, sizeof(out->class_id), c ? c->id : "knight");
+                out->action = STARTUP_NEW;
+                drain_char_queue();
+                return true;
+            }
+        } else {
+            if (input_key_pressed(KEY_LEFT) || input_key_pressed(KEY_KP_4)) {
+                class_cursor = (class_cursor - 1 + n) % n;
+            }
+            if (input_key_pressed(KEY_RIGHT) || input_key_pressed(KEY_KP_6)) {
+                class_cursor = (class_cursor + 1) % n;
+            }
+            if (input_key_pressed(KEY_ENTER) || input_key_pressed(KEY_KP_ENTER)) {
                 const ClassDef *c = class_by_index(class_cursor);
                 safe_copy(out->class_id, sizeof(out->class_id), c ? c->id : "knight");
                 out->action = STARTUP_NEW;

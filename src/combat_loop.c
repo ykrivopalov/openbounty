@@ -193,6 +193,15 @@ int combat_cast_step(Combat *c, Game *g, const Sprites *sprites,
             s_cast_cursor = l.cursor;
             if (ev == SEL_CONFIRM) picked = row;
         }
+        if (!CL_IS_MODERN) {
+            if (input_key_pressed(KEY_UP) || input_key_pressed(KEY_KP_8)) {
+                s_cast_cursor = (s_cast_cursor + 6) % 7;
+            } else if (input_key_pressed(KEY_DOWN) || input_key_pressed(KEY_KP_2)) {
+                s_cast_cursor = (s_cast_cursor + 1) % 7;
+            } else if (input_key_pressed(KEY_ENTER) || input_key_pressed(KEY_KP_ENTER)) {
+                picked = s_cast_cursor;
+            }
+        }
         for (int i = 0; i < 7 && picked < 0; i++) {
             if (input_key_pressed(KEY_A + i)) { picked = i; break; }
         }
@@ -806,7 +815,8 @@ static void combat_present(const Combat *c, const Game *g, const Map *m, const F
             const SpellDef *sd = spell_by_index(i);
             snprintf(line, sizeof line, "%d %-12s %c",
                      count, sd->name, 'A' + i);
-            bfont_draw(line, 56, 64 + i * 10, PAL_CLR(WHITE));
+            bfont_draw(line, 56, 64 + i * 10,
+                       i == s_cast_cursor ? PAL_CLR(YELLOW) : PAL_CLR(WHITE));
             ui_tile(56, 64 + i * 10, 224, 10, KEY_A + i);
         }
         bfont_draw(ui->combat_spells_prompt, 70, 144, PAL_CLR(WHITE));

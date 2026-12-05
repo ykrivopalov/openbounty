@@ -7,6 +7,10 @@
 #include "touch.h"
 #include "bfont.h"
 #include "modern/page.h"
+#if defined(__EMSCRIPTEN__)
+#include <emscripten.h>
+EM_JS(int, ob_web_dpr_100, (void), { return window.__ob_dpr_100 | 0; });
+#endif
 
 // The blit rect of the last present_scaled, in window pixels, and the
 // design-space size it showed: what turns a tap's window position back into
@@ -266,6 +270,32 @@ void present_scaled(RenderTexture2D rt) {
             else      gfx_texture_point(rt.texture);
         }
     }
+#if defined(__EMSCRIPTEN__)
+    else if (!CL_IS_MODERN && safe_w > 0 && safe_h > 0) {
+        // Fit the 320x200 frame inside the browser's safe backing rect without
+        // clipping on phones (portrait or landscape), while keeping the
+        // CL_SCALE_MAX_WEB CSS ceiling on large desktop tabs.
+        int dpr_100 = ob_web_dpr_100();
+        if (dpr_100 < 100) dpr_100 = 100;
+        int max_w = (int)((long)CL_SCREEN_W * CL_SCALE_MAX_WEB * dpr_100 / 100);
+        int max_h = (int)((long)CL_SCREEN_H * CL_SCALE_MAX_WEB * dpr_100 / 100);
+        int room_w = (safe_w < max_w) ? safe_w : max_w;
+        int room_h = (safe_h < max_h) ? safe_h : max_h;
+        if ((long)CL_SCREEN_W * room_h > (long)CL_SCREEN_H * room_w) {
+            dst_w = room_w;
+            dst_h = (int)((long)CL_SCREEN_H * room_w / CL_SCREEN_W);
+        } else {
+            dst_h = room_h;
+            dst_w = (int)((long)CL_SCREEN_W * room_h / CL_SCREEN_H);
+        }
+        bool smooth = (dst_w < CL_SCREEN_W * 2);
+        if (smooth != s_smooth) {
+            s_smooth = smooth;
+            if (smooth) gfx_texture_smooth(rt.texture);
+            else        gfx_texture_point(rt.texture);
+        }
+    }
+#endif
 
 #if defined(PLATFORM_IOS) || defined(PLATFORM_ANDROID)
     // Mobile shows the frame at the largest whole-number multiple of whatever
@@ -279,16 +309,26 @@ void present_scaled(RenderTexture2D rt) {
     }
 #endif
 
+    int dst_x = safe_x + (safe_w - dst_w) / 2;
+    int dst_y = safe_y + (safe_h - dst_h) / 2;
+#if defined(__EMSCRIPTEN__)
+    if (safe_h > safe_w) {
+        // Portrait web layout: anchor the game cleanly at the top of the safe
+        // area so the entire lower area belongs to the unified control deck
+        // (quick commands, D-pad, ENTER, ESC, keyboard/digits).
+        dst_y = safe_y;
+    }
+#endif
+
     // A RenderTexture2D is stored y-flipped, hence the negative src height.
     Rectangle src = { 0, 0,
                       (float)rt.texture.width,
                       -(float)rt.texture.height };
-    Rectangle dst = { (float)(safe_x + (safe_w - dst_w) / 2),
-                      (float)(safe_y + (safe_h - dst_h) / 2),
+    Rectangle dst = { (float)dst_x, (float)dst_y,
                       (float)dst_w, (float)dst_h };
     gfx_texture_draw(rt.texture, src, dst, WHITE);
 
-    s_dst_x = (int)dst.x; s_dst_y = (int)dst.y;
+    s_dst_x = dst_x;      s_dst_y = dst_y;
     s_dst_w = dst_w;      s_dst_h = dst_h;
     s_des_w = CL_SCREEN_W; s_des_h = CL_SCREEN_H;
 

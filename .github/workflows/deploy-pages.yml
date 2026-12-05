@@ -1,0 +1,109 @@
+name: Deploy Web (GitHub Pages)
+
+# Standalone GitHub Pages deployment for this fork's King's Bounty web build.
+# Deliberately isolated from upstream's build.yml / release.yml / ci.yml and
+# optimized to build only the kings-bounty WASM target with cached raylib libs.
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'android/**'
+      - 'ios/**'
+      - 'art/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: Build King's Bounty (WASM)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Emscripten
+        uses: emscripten-core/setup-emsdk@4528d102f7230f0e7b276855c01ea1159be0e984  # v16
+        with:
+          version: 6.0.11
+
+      - name: Cache apt packages
+        uses: actions/cache@v4
+        with:
+          path: ~/apt-archives
+          key: pages-apt-ubuntu24-${{ hashFiles('scripts/apt_install.sh') }}
+
+      - name: Install minimal Linux deps for pack tool
+        env:
+          APT_ARCHIVES: /home/runner/apt-archives
+        run: |
+          ./scripts/apt_install.sh \
+            libgl1-mesa-dev libx11-dev libxrandr-dev libxinerama-dev \
+            libxcursor-dev libxi-dev libasound2-dev
+
+      - name: Cache compiled raylib (Linux + Web)
+        id: cache-raylib
+        uses: actions/cache@v4
+        with:
+          path: |
+            third_party/raylib-install
+            third_party/raylib-install-web
+          key: pages-raylib-ubuntu24-6.0-${{ hashFiles('scripts/build_raylib_linux.sh', 'scripts/build_raylib_web.sh', 'scripts/raylib-web-touchend.patch') }}
+
+      - name: Build raylib (Linux + Web)
+        if: steps.cache-raylib.outputs.cache-hit != 'true'
+        run: |
+          ./scripts/build_raylib_linux.sh
+          ./scripts/build_raylib_web.sh
+
+      - name: Build King's Bounty pack & WASM
+        run: |
+          make -j"$(nproc)" build/debug/assets/kings-bounty.openbounty
+          make web-kings-bounty
+
+      - name: Stage static site for GitHub Pages
+        run: |
+          rm -rf pages-site
+          mkdir -p pages-site
+          cp build/web/kings-bounty/openbounty.html pages-site/index.html
+          cp build/web/kings-bounty/openbounty.js   pages-site/openbounty.js
+          cp build/web/kings-bounty/openbounty.wasm pages-site/openbounty.wasm
+          cp build/web/kings-bounty/openbounty.data pages-site/openbounty.data
+          touch pages-site/.nojekyll
+          ls -lh pages-site
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+        with:
+          enablement: true
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: pages-site
+
+  deploy:
+    name: Deploy to GitHub Pages
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

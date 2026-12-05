@@ -40,7 +40,7 @@ static struct {
     int  cursor;       // modern: the selected row, 0..13 (column * 7 + slot), 14 the exit
 } spell_state = { 0 };
 
-int views_spells_cursor(void) { return CL_IS_MODERN ? spell_state.cursor : -1; }
+int views_spells_cursor(void) { return (CL_IS_MODERN || spell_state.active) ? spell_state.cursor : -1; }
 bool views_spells_casting(void) { return spell_state.active; }
 
 // See views.h. Rows mean the player is choosing: a tap must land on a row or
@@ -202,6 +202,18 @@ bool views_spells_update(void) {
         SelEvent ev = sel_input(&l, 0, 0, &row);
         spell_state.cursor = spell_state.column * 7 + l.cursor;
         if (ev == SEL_CONFIRM) {
+            spell_state.chosen = spell_state.cursor;
+            views_dismiss();
+            return true;
+        }
+    }
+    if (!CL_IS_MODERN) {
+        int r = spell_state.cursor % 7;
+        if (input_key_pressed(KEY_UP) || input_key_pressed(KEY_KP_8)) {
+            spell_state.cursor = spell_state.column * 7 + (r + 6) % 7;
+        } else if (input_key_pressed(KEY_DOWN) || input_key_pressed(KEY_KP_2)) {
+            spell_state.cursor = spell_state.column * 7 + (r + 1) % 7;
+        } else if (input_key_pressed(KEY_ENTER) || input_key_pressed(KEY_KP_ENTER)) {
             spell_state.chosen = spell_state.cursor;
             views_dismiss();
             return true;

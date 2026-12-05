@@ -20,7 +20,7 @@
   <meta charset="utf-8">
   <!-- user-scalable=no: pinch/double-tap zoom would fight the game's own
        taps; the canvas is the whole page, so browser zoom has no use here. -->
-  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
   <title>OpenBounty</title>
   <style>
     html, body {
@@ -36,18 +36,27 @@
       overscroll-behavior: none;
     }
     #wrap {
+      position: fixed;
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: 100%;
+      box-sizing: border-box;
+      padding: env(safe-area-inset-top, 0px)
+               env(safe-area-inset-right, 0px)
+               env(safe-area-inset-bottom, 0px)
+               env(safe-area-inset-left, 0px);
       display: flex;
       align-items: center;
       justify-content: center;
-      width: 100%;
-      height: 100%;
-      flex-direction: column;
     }
-    /* The game renders to a 320x200 offscreen target and blits it with an
-       integer scale (src/shell_frame.c). Keeping the canvas an exact
-       multiple of that and disabling smoothing preserves hard pixel edges. */
+    /* The canvas always fills the safe viewport in CSS pixels; C code syncs
+       its WebGL backing buffer to devicePixelRatio and fits/positions the
+       320x200 frame inside it without clipping in portrait or landscape. */
     canvas#canvas {
       display: block;
+      width: 100%;
+      height: 100%;
       background: #000;
       image-rendering: pixelated;
       image-rendering: crisp-edges;
@@ -59,9 +68,12 @@
       user-select: none;
     }
     #status {
+      position: absolute;
+      z-index: 2;
       padding: 1em;
       font-size: 14px;
       text-align: center;
+      pointer-events: none;
     }
     #status.hidden { display: none; }
   </style>
@@ -73,8 +85,45 @@
   </div>
 
   <script type="text/javascript">
+    var wrapEl = document.getElementById('wrap');
     var statusEl = document.getElementById('status');
     var canvasEl = document.getElementById('canvas');
+
+    // Keep #wrap matched to the exact visible mobile viewport (tracks dynamic
+    // browser address bars and orientation changes on iOS Safari / Android Chrome)
+    // and publish the safe canvas backing size for C code (EM_JS).
+    function syncViewport() {
+      var vv = window.visualViewport;
+      if (vv) {
+        wrapEl.style.left = vv.offsetLeft + 'px';
+        wrapEl.style.top = vv.offsetTop + 'px';
+        wrapEl.style.width = vv.width + 'px';
+        wrapEl.style.height = vv.height + 'px';
+      } else {
+        wrapEl.style.left = '0px';
+        wrapEl.style.top = '0px';
+        wrapEl.style.width = window.innerWidth + 'px';
+        wrapEl.style.height = window.innerHeight + 'px';
+      }
+      var r = canvasEl.getBoundingClientRect();
+      var dpr = Math.min(window.devicePixelRatio || 1, 3);
+      window.__ob_dpr_100 = Math.round(dpr * 100);
+      window.__ob_canvas_w = Math.max(1, Math.round(r.width * dpr));
+      window.__ob_canvas_h = Math.max(1, Math.round(r.height * dpr));
+    }
+    syncViewport();
+    window.addEventListener('resize', syncViewport);
+    window.addEventListener('orientationchange', function () {
+      syncViewport();
+      setTimeout(syncViewport, 150);
+    });
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener('resize', syncViewport);
+      window.visualViewport.addEventListener('scroll', syncViewport);
+    }
+
+    window.__ob_coarse = (window.matchMedia &&
+      window.matchMedia('(pointer: coarse)').matches) ? 1 : 0;
 
     // First-gesture latch, polled from C by src/audio.c. Browsers refuse to
     // start an AudioContext until the user has interacted with the page.
