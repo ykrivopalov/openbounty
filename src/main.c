@@ -255,6 +255,21 @@ static void map_tap_cell(const Game *g, const Map *m, int *x, int *y) {
     *y = CL_MAP_Y + (CL_MAP_TILES_H / 2) * CL_TILE_H;
 }
 
+static bool is_autosave_location_view(ViewKind v) {
+    return v == VIEW_HOME_CASTLE || v == VIEW_OWN_CASTLE ||
+           v == VIEW_TOWN || v == VIEW_DWELLING || v == VIEW_ALCOVE;
+}
+
+static void do_autosave(const Game *g, const Map *m, const Fog *f,
+                        const Resources *r) {
+    char path[512];
+    const char *pid = (r && r->pack_id[0]) ? r->pack_id : NULL;
+    if (SavePathGetSlot(pid, SAVE_SLOT_AUTO, path, sizeof path)) {
+        SaveGameWrite(path, g, m, f);
+        SavePathFlush();
+    }
+}
+
 // ===========================================================================
 // main
 // ===========================================================================
@@ -818,6 +833,20 @@ title:;
     // The load is over: keys pressed while it ran must not answer the first
     // dialog or step the hero.
     input_host_flush(0.3);
+
+    // Background autosave state (dedicated SAVE_SLOT_AUTO slot).
+    int      autosave_last_days = game.stats.days_left;
+    int      autosave_last_x    = game.position.x;
+    int      autosave_last_y    = game.position.y;
+    char     autosave_last_zone[sizeof game.position.zone];
+    snprintf(autosave_last_zone, sizeof autosave_last_zone, "%s",
+             game.position.zone);
+    ViewKind autosave_last_view    = views_active();
+    double   autosave_last_time    = frame_host_time();
+    bool     autosave_dirty        = false;
+    bool     autosave_has_progress = false;
+    (void)frame_host_take_autosave_req();
+    (void)prompt_dispatch_take_combat_done();
 
     while (!frame_host_should_close() && !quit_requested) {
         // Audio: drive music streaming + react to live toggle changes.
@@ -1475,6 +1504,54 @@ title:;
         }
 
         end_input:;
+
+        // Background autosave (legacy interactive play only): writes silently
+        // to dedicated SAVE_SLOT_AUTO without touching manual slot 0.
+        if (!CL_IS_MODERN && !demo_mode && !autoplay_mode && !GameIsOver(&game)) {
+            ViewKind cur_view = views_active();
+            bool pos_changed = (game.position.x != autosave_last_x ||
+                                game.position.y != autosave_last_y);
+            bool zone_changed = (strcmp(game.position.zone, autosave_last_zone) != 0);
+            if (pos_changed || zone_changed) autosave_has_progress = true;
+            if (game.stats.days_left != autosave_last_days || zone_changed) {
+                autosave_dirty = true;
+                autosave_has_progress = true;
+            }
+            if (prompt_dispatch_take_combat_done()) {
+                autosave_dirty = true;
+                autosave_has_progress = true;
+            }
+            if (is_autosave_location_view(autosave_last_view) &&
+                cur_view == VIEW_NONE) {
+                autosave_dirty = true;
+                autosave_has_progress = true;
+            }
+            if (pos_changed && frame_host_time() - autosave_last_time >= 30.0) {
+                autosave_dirty = true;
+            }
+            autosave_last_view = cur_view;
+
+            bool host_req = frame_host_take_autosave_req();
+            bool clean_overworld = (cur_view == VIEW_NONE &&
+                                    !dialog_is_active() &&
+                                    !prompt_is_active() &&
+                                    !fast_quit_is_active() &&
+                                    !player_io_front(&game));
+            if ((host_req && autosave_has_progress) ||
+                (autosave_dirty && clean_overworld)) {
+                do_autosave(&game, &map, &fog, &res);
+                autosave_last_days = game.stats.days_left;
+                autosave_last_x    = game.position.x;
+                autosave_last_y    = game.position.y;
+                snprintf(autosave_last_zone, sizeof autosave_last_zone,
+                         "%s", game.position.zone);
+                autosave_last_time = frame_host_time();
+                autosave_dirty     = false;
+            }
+        } else {
+            (void)frame_host_take_autosave_req();
+            (void)prompt_dispatch_take_combat_done();
+        }
 
         // ==== Draw ====
         // Modern takes whatever the window gives, so the render target changes

@@ -133,6 +133,15 @@
                               { once: true });
     });
 
+    // Background-tab / phone-lock autosave latch, polled from C.
+    window.__ob_autosave_req = 0;
+    document.addEventListener('visibilitychange', function () {
+      if (document.visibilityState === 'hidden') window.__ob_autosave_req = 1;
+    });
+    window.addEventListener('pagehide', function () {
+      window.__ob_autosave_req = 1;
+    });
+
     // Keyboard input has to reach the canvas, not the document body.
     canvasEl.addEventListener('click', function () { canvasEl.focus(); });
 

@@ -350,7 +350,17 @@ static void draw_save_picker_legacy(const Sprites *sprites, const SlotSet *slots
     for (int i = 0; i < SAVE_SLOT_COUNT; i++) {
         Color fg = (i == cursor) ? PAL_CLR(YELLOW) : PAL_CLR(WHITE);
         char line[80];
-        if (slots->hdrs[i].exists) {
+        if (i == SAVE_SLOT_AUTO) {
+            if (slots->hdrs[i].exists) {
+                snprintf(line, sizeof(line),
+                         "Auto %-10s %-9s  %3dd",
+                         slots->hdrs[i].name,
+                         slots->hdrs[i].rank_title,
+                         slots->hdrs[i].days_left);
+            } else {
+                snprintf(line, sizeof(line), "Auto %s", empty_lbl);
+            }
+        } else if (slots->hdrs[i].exists) {
             snprintf(line, sizeof(line),
                      "%2d. %-10s  %-9s  %3dd",
                      i + 1,
@@ -428,6 +438,7 @@ static bool run_save_picker(RenderTexture2D *rt, const Sprites *sprites,
                 // from the list (handled in the NEW branch below).
                 int target = -1;
                 for (int i = 0; i < SAVE_SLOT_COUNT; i++) {
+                    if (i == SAVE_SLOT_AUTO) continue;
                     if (!slots.hdrs[i].exists) { target = i; break; }
                 }
                 if (target < 0) target = 0;   // all full: default to slot 0

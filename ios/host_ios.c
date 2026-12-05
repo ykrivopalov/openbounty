@@ -56,6 +56,8 @@ void frame_host_end_frame(void) {
     touch_frame();
 }
 
+bool frame_host_take_autosave_req(void) { return false; }
+
 void frame_host_window_open(int w, int h, const char *title) {
     (void)w; (void)h; (void)title;   // the view already exists
 }

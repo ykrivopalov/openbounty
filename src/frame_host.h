@@ -79,4 +79,8 @@ void frame_host_yield(void);
 // correct side of the poll raylib's EndDrawing performs underneath it.
 void frame_host_end_frame(void);
 
+// Returns true once when the host requests an immediate background autosave
+// (e.g., web tab hidden / pagehide). Always false on platforms without one.
+bool frame_host_take_autosave_req(void);
+
 #endif

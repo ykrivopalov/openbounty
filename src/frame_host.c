@@ -45,6 +45,11 @@ void frame_host_yield(void) {
 EM_JS(int, ob_web_target_w, (void), { return window.__ob_canvas_w | 0; });
 EM_JS(int, ob_web_target_h, (void), { return window.__ob_canvas_h | 0; });
 EM_JS(int, ob_web_coarse_pointer, (void), { return window.__ob_coarse | 0; });
+EM_JS(int, ob_web_take_autosave_req, (void), {
+    var v = window.__ob_autosave_req | 0;
+    window.__ob_autosave_req = 0;
+    return v;
+});
 
 // Keep the WebGL backing buffer matched to the canvas's live CSS box times
 // devicePixelRatio (capped at 3). raylib's EmscriptenResizeCallback sizes the
@@ -61,6 +66,14 @@ static void web_sync_canvas_size(void) {
     }
 }
 #endif
+
+bool frame_host_take_autosave_req(void) {
+#if defined(__EMSCRIPTEN__)
+    return ob_web_take_autosave_req() != 0;
+#else
+    return false;
+#endif
+}
 
 void frame_host_end_frame(void) {
     gfx_frame_end();

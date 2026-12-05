@@ -32,5 +32,7 @@ void SavePathFlush(void);
 
 // Number of save slots exposed to the UI.
 #define SAVE_SLOT_COUNT 10
+// Dedicated autosave slot (slot 0 stays reserved for manual Q saves).
+#define SAVE_SLOT_AUTO  1
 
 #endif

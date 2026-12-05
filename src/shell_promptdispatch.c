@@ -19,6 +19,8 @@
 static int s_sail_pick = -1;
 // The province rows, kept so "No" can put the picker back up.
 static char s_sail_body[256];
+// Set when interactive combat completes and its outcome has been applied.
+static bool s_combat_done = false;
 #include "modern/location.h"
 
 #include <stdio.h>
@@ -204,6 +206,7 @@ bool prompt_dispatch_tick(ShellCtx *ctx) {
     }
     if (pres.temp_death) perform_temp_death(g, m, f, r_);
     if (pres.week_commission > 0) schedule_week_end(g, pres.week_commission);
+    if (outcome != PLAYER_IO_COMBAT_NOT_RUN) s_combat_done = true;
     // Modern temple and dwelling screens stay up to show the answer; the main
     // loop closes them once nothing is left to show (main.c).
     bool loc_screen = CL_IS_MODERN &&
@@ -226,4 +229,10 @@ bool prompt_dispatch_tick(ShellCtx *ctx) {
     }
     if (flow == FLOW_DISMISS_LAST) pending_castle_id[0] = '\0';
     return true;
+}
+
+bool prompt_dispatch_take_combat_done(void) {
+    bool done = s_combat_done;
+    s_combat_done = false;
+    return done;
 }

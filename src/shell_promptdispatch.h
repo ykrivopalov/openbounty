@@ -20,4 +20,8 @@ bool prompt_dispatch_tick(ShellCtx *ctx);
 // Set the combat ground for the pack (REQ-165d) before a fight is rendered.
 void shell_set_combat_ground(ShellCtx *ctx);
 
+// Returns true once after an interactive combat finishes and its outcome has
+// been applied to Game state (used to trigger autosave).
+bool prompt_dispatch_take_combat_done(void);
+
 #endif
