@@ -29,7 +29,6 @@ typedef struct {
     bool priority;                // chrome: beats a squarely-hit world region
     int key;                      // REGION_SCREEN / REGION_WINDOW
     bool is_char;                 // REGION_WINDOW: inject as char, not key
-    bool repeat;                  // REGION_WINDOW: hold-to-repeat (D-pad arrows)
     int tile_w, tile_h;           // REGION_MAP: the cell a tap steps from
     int cell_x, cell_y;
     int center_key;
@@ -314,6 +313,82 @@ static Hit resolve(const Region *regs, int n, const PageTap *page, int any_key, 
 // Internal sentinel key for toggling the mobile web "More" command drawer.
 #define TOUCH_KEY_TOGGLE_MORE (-100)
 static bool s_more_open;
+
+// Portrait gamepad-style D-pad timings and continuous hold/slide state.
+#define DPAD_FIRST_DELAY  0.75
+#define DPAD_REPEAT_STEP  0.48
+#define DPAD_TURN_SETTLE  0.045
+
+typedef struct {
+    bool present;
+    bool eight_way; // true when overworld or combat chrome is active
+    int  cx, cy;    // center in window pixels
+    int  r;         // visual outer radius in window pixels
+} DpadGeom;
+
+static DpadGeom s_dpad_geom;
+static bool     s_dpad_active;
+static int      s_dpad_dx, s_dpad_dy;
+static double   s_dpad_last_step;
+static double   s_dpad_next_step;
+static unsigned s_dpad_ctx_chrome;
+static char     s_dpad_ctx_prompt;
+static int      s_dpad_ctx_any;
+
+static bool dpad_hit_start(const DpadGeom *g, int wx, int wy) {
+    if (!g->present) return false;
+    long rx = (long)(wx - g->cx);
+    long ry = (long)(wy - g->cy);
+    long hit_r = (long)(g->r * 112 / 100);
+    return rx * rx + ry * ry <= hit_r * hit_r;
+}
+
+static void dpad_eval(const DpadGeom *g, int wx, int wy, int *dx, int *dy) {
+    int rx = wx - g->cx;
+    int ry = wy - g->cy;
+    int dead_r = g->r * 20 / 100;
+    if (dead_r < 8) dead_r = 8;
+    if ((long)rx * rx + (long)ry * ry < (long)dead_r * dead_r) {
+        *dx = 0;
+        *dy = 0;
+        return;
+    }
+    int ax = rx < 0 ? -rx : rx;
+    int ay = ry < 0 ? -ry : ry;
+    if (g->eight_way) {
+        // 8 equal 45-degree sectors (tan(22.5 deg) ~= 414 / 1000).
+        if ((long)ay * 1000 < (long)ax * 414) {
+            *dx = (rx > 0) ? 1 : -1;
+            *dy = 0;
+        } else if ((long)ax * 1000 < (long)ay * 414) {
+            *dx = 0;
+            *dy = (ry > 0) ? 1 : -1;
+        } else {
+            *dx = (rx > 0) ? 1 : -1;
+            *dy = (ry > 0) ? 1 : -1;
+        }
+    } else {
+        if (ax >= ay) {
+            *dx = (rx > 0) ? 1 : -1;
+            *dy = 0;
+        } else {
+            *dx = 0;
+            *dy = (ry > 0) ? 1 : -1;
+        }
+    }
+}
+
+static int dpad_dir_key(int dx, int dy) {
+    if (dx == 0 && dy == -1)  return KEY_UP;
+    if (dx == 0 && dy == 1)   return KEY_DOWN;
+    if (dx == -1 && dy == 0)  return KEY_LEFT;
+    if (dx == 1 && dy == 0)   return KEY_RIGHT;
+    if (dx == -1 && dy == -1) return KEY_KP_7;
+    if (dx == 1 && dy == -1)  return KEY_KP_9;
+    if (dx == -1 && dy == 1)  return KEY_KP_1;
+    if (dx == 1 && dy == 1)   return KEY_KP_3;
+    return 0;
+}
 #endif
 
 // Resolve a tap at window position (wx,wy). Chrome buttons sit on top, then
@@ -337,7 +412,6 @@ static void resolve_tap(int wx, int wy, bool *was_map) {
 #endif
         if (r->is_char) input_host_inject_char(r->key);
         else            input_host_inject_key(r->key);
-        if (r->repeat) *was_map = true;
         return;
     }
 
@@ -393,6 +467,12 @@ void touch_frame(void) {
 
     int wx, wy;
     int sx, sy;
+#if defined(__EMSCRIPTEN__)
+    unsigned ctx_chrome = s_chrome & (TOUCH_CHROME_OVERWORLD | TOUCH_CHROME_COMBAT |
+                                      TOUCH_CHROME_CLASS_SEL | TOUCH_CHROME_BACK);
+    char ctx_prompt = s_prompt_bar;
+    int  ctx_any    = s_any_key;
+#endif
     if (s_drag) {
         if (input_touch_down(&wx, &wy)) {
             if (present_window_to_screen(wx, wy, &sx, &sy)) {
@@ -410,6 +490,58 @@ void touch_frame(void) {
             }
             s_drag = false;
         }
+#if defined(__EMSCRIPTEN__)
+    } else if (s_dpad_active) {
+        if (!s_dpad_geom.present || !input_touch_down(&wx, &wy) ||
+            ctx_chrome != s_dpad_ctx_chrome ||
+            ctx_prompt != s_dpad_ctx_prompt ||
+            ctx_any    != s_dpad_ctx_any) {
+            s_dpad_active = false;
+            s_dpad_dx = 0;
+            s_dpad_dy = 0;
+        } else {
+            int dx = 0, dy = 0;
+            dpad_eval(&s_dpad_geom, wx, wy, &dx, &dy);
+            double now = frame_host_time();
+            if (dx == 0 && dy == 0) {
+                s_dpad_dx = 0;
+                s_dpad_dy = 0;
+            } else if (dx != s_dpad_dx || dy != s_dpad_dy) {
+                bool was_idle = (s_dpad_dx == 0 && s_dpad_dy == 0);
+                s_dpad_dx = dx;
+                s_dpad_dy = dy;
+                double by_cadence = s_dpad_last_step + DPAD_REPEAT_STEP;
+                double by_settle  = now + DPAD_TURN_SETTLE;
+                if (was_idle && s_dpad_last_step == 0.0)
+                    s_dpad_next_step = by_settle;
+                else
+                    s_dpad_next_step = (by_cadence > by_settle) ? by_cadence : by_settle;
+            } else if (now >= s_dpad_next_step) {
+                int k = dpad_dir_key(dx, dy);
+                if (k) input_host_inject_key(k);
+                s_dpad_last_step = now;
+                s_dpad_next_step = now + DPAD_REPEAT_STEP;
+            }
+        }
+    } else if (input_touch_pressed(&wx, &wy) && !present_layout_changed() &&
+               dpad_hit_start(&s_dpad_geom, wx, wy)) {
+        double now = frame_host_time();
+        s_dpad_active     = true;
+        s_press_on_map    = false;
+        s_dpad_ctx_chrome = ctx_chrome;
+        s_dpad_ctx_prompt = ctx_prompt;
+        s_dpad_ctx_any    = ctx_any;
+        dpad_eval(&s_dpad_geom, wx, wy, &s_dpad_dx, &s_dpad_dy);
+        if (s_dpad_dx != 0 || s_dpad_dy != 0) {
+            int k = dpad_dir_key(s_dpad_dx, s_dpad_dy);
+            if (k) input_host_inject_key(k);
+            s_dpad_last_step = now;
+            s_dpad_next_step = now + DPAD_FIRST_DELAY;
+        } else {
+            s_dpad_last_step = 0.0;
+            s_dpad_next_step = now;
+        }
+#endif
     } else if (input_touch_pressed(&wx, &wy) && present_window_to_screen(wx, wy, &sx, &sy) &&
                scroll_region_at(sx, sy)) {
         const Region *sr = scroll_region_at(sx, sy);
@@ -446,6 +578,9 @@ void touch_frame(void) {
     s_any_key = 0;
     s_chrome = 0;
     s_prompt_bar = 0;
+#if defined(__EMSCRIPTEN__)
+    s_dpad_geom.present = false;
+#endif
 }
 
 // ---- the last frame's regions ------------------------------------------------
@@ -716,9 +851,19 @@ static void chrome_digits(void) {
     int total_w = 3 * bw + 2 * gap;
     int total_h = 4 * bw + 3 * gap;
 #if defined(__EMSCRIPTEN__)
-    int x0 = (win_h > win_w) ? (win_w - total_w) / 2
-                             : win_w - total_w - gap;
-    int y0 = win_h - total_h - (win_h > win_w ? bw * 3 / 4 : gap);
+    int x0, y0;
+    if (win_h > win_w) {
+        int gx, gy, gw, gh;
+        present_last_dst(&gx, &gy, &gw, &gh);
+        x0 = (win_w - total_w) / 2;
+        y0 = gy + gh + gap * 2;
+        if (s_bar_bottom > y0) y0 = s_bar_bottom + gap;
+        if (y0 + total_h > win_h - gap) y0 = win_h - total_h - gap;
+        if (y0 < gy + gh + gap) y0 = gy + gh + gap;
+    } else {
+        x0 = win_w - total_w - gap;
+        y0 = win_h - total_h - gap;
+    }
 #else
     int x0 = win_w - total_w - gap;
     int y0 = win_h - total_h - gap;
@@ -907,46 +1052,107 @@ static void chrome_context_strip(void) {
     }
 }
 
-static void pad_arrow_button(int x, int y, int sz, int dir, int key) {
-    bool hot = pad_is_pressed(x, y, sz, sz);
-    Color bg  = hot ? (Color){ 72, 78, 102, 245 }  : (Color){ 36, 38, 48, 235 };
-    Color bdr = hot ? (Color){ 215, 220, 245, 255 } : (Color){ 115, 120, 145, 255 };
-    Color fg  = hot ? (Color){ 255, 255, 255, 255 } : (Color){ 232, 234, 242, 255 };
-    gfx_rect_rounded(x, y, sz, sz, 0.22f, 6, bg);
-    gfx_rect_rounded_lines(x, y, sz, sz, 0.22f, 6, bdr);
+// Draw a directional triangle centered at (cx, cy) pointing along unit vector (ux, uy).
+// Uses CCW winding in screen coordinates (+y down) for raylib DrawTriangle.
+static void draw_dir_tri(float cx, float cy, float ux, float uy, float sz, Color fg) {
+    Vector2 tip = { cx + ux * sz, cy + uy * sz };
+    Vector2 v2  = { cx - ux * sz + uy * sz, cy - uy * sz - ux * sz };
+    Vector2 v3  = { cx - ux * sz - uy * sz, cy - uy * sz + ux * sz };
+    gfx_triangle(tip, v2, v3, fg);
+}
 
-    float cx = (float)(x + sz / 2);
-    float cy = (float)(y + sz / 2);
-    float r  = (float)(sz * 22 / 100);
-    // CCW winding in screen coordinates (+y down) for raylib DrawTriangle.
-    if (dir == 0) {        // UP
-        gfx_triangle((Vector2){ cx, cy - r },
-                     (Vector2){ cx - r, cy + r },
-                     (Vector2){ cx + r, cy + r }, fg);
-    } else if (dir == 1) { // DOWN
-        gfx_triangle((Vector2){ cx - r, cy - r },
-                     (Vector2){ cx, cy + r },
-                     (Vector2){ cx + r, cy - r }, fg);
-    } else if (dir == 2) { // LEFT
-        gfx_triangle((Vector2){ cx - r, cy },
-                     (Vector2){ cx + r, cy + r },
-                     (Vector2){ cx + r, cy - r }, fg);
-    } else {               // RIGHT
-        gfx_triangle((Vector2){ cx + r, cy },
-                     (Vector2){ cx - r, cy - r },
-                     (Vector2){ cx - r, cy + r }, fg);
+static void draw_gamepad_dpad(int pad_x, int pad_y, int pad_sz, bool eight_way) {
+    int cx = pad_x + pad_sz / 2;
+    int cy = pad_y + pad_sz / 2;
+    int r  = pad_sz / 2;
+
+    s_dpad_geom.present   = true;
+    s_dpad_geom.eight_way = eight_way;
+    s_dpad_geom.cx        = cx;
+    s_dpad_geom.cy        = cy;
+    s_dpad_geom.r         = r;
+
+    int vis_dx = 0, vis_dy = 0;
+    int tx, ty;
+    if (s_dpad_active && input_touch_down(&tx, &ty)) {
+        dpad_eval(&s_dpad_geom, tx, ty, &vis_dx, &vis_dy);
+    }
+    bool diag_hot = (vis_dx != 0 && vis_dy != 0);
+
+    // Outer circular dish / rim.
+    gfx_circle(cx, cy, (float)(r + 2), (Color){ 95, 102, 128, 220 });
+    gfx_circle(cx, cy, (float)r, (Color){ 20, 22, 30, 235 });
+
+    // Inter-cardinal diagonal pads (shown on 8-way screens: overworld & combat).
+    if (eight_way) {
+        static const int dxs[4] = { -1, 1, -1, 1 };
+        static const int dys[4] = { -1, -1, 1, 1 };
+        int diag_off = r * 54 / 100;
+        float diag_r = (float)(r * 19 / 100);
+        float cs     = (float)(r * 8 / 100);
+        for (int i = 0; i < 4; i++) {
+            int dx = dxs[i], dy = dys[i];
+            int qx = cx + dx * diag_off;
+            int qy = cy + dy * diag_off;
+            bool hot = (vis_dx == dx && vis_dy == dy);
+            Color qbg = hot ? (Color){ 195, 162, 72, 240 } : (Color){ 36, 40, 52, 200 };
+            Color qfg = hot ? (Color){ 255, 250, 225, 255 } : (Color){ 145, 152, 178, 220 };
+            gfx_circle(qx, qy, diag_r, qbg);
+            // Right-triangle pointing cleanly into the (dx, dy) corner.
+            float fx = (float)qx, fy = (float)qy;
+            Vector2 tip = { fx + dx * cs, fy + dy * cs };
+            Vector2 v2  = { fx + dx * cs, fy - dy * cs };
+            Vector2 v3  = { fx - dx * cs, fy + dy * cs };
+            if (dx * dy > 0) gfx_triangle(tip, v2, v3, qfg);
+            else             gfx_triangle(tip, v3, v2, qfg);
+        }
     }
 
-    Region reg = { 0 };
-    reg.kind   = REGION_WINDOW;
-    reg.x = x; reg.y = y; reg.w = sz; reg.h = sz;
-    reg.key    = key;
-    reg.repeat = true;
-    add_region(reg);
+    // Unified cross arms.
+    int arm = pad_sz * 34 / 100;
+    int ext = pad_sz * 44 / 100;
+    int half_arm = arm / 2;
+    Color base_bg = (Color){ 40, 44, 56, 242 };
+    Color base_bdr = (Color){ 122, 128, 155, 255 };
+    Color card_bg = (Color){ 74, 86, 118, 250 };
+    Color diag_arm_bg = (Color){ 96, 86, 62, 245 };
+    Color arrow_idle = (Color){ 224, 228, 240, 255 };
+    Color arrow_hot = (Color){ 255, 255, 255, 255 };
+    Color arrow_diag = (Color){ 255, 232, 160, 255 };
+
+    // Base cross outline + fill.
+    gfx_rect_rounded(cx - half_arm - 1, cy - ext - 1, arm + 2, 2 * ext + 2, 0.16f, 6, base_bdr);
+    gfx_rect_rounded(cx - ext - 1, cy - half_arm - 1, 2 * ext + 2, arm + 2, 0.16f, 6, base_bdr);
+    gfx_rect_rounded(cx - half_arm, cy - ext, arm, 2 * ext, 0.16f, 6, base_bg);
+    gfx_rect_rounded(cx - ext, cy - half_arm, 2 * ext, arm, 0.16f, 6, base_bg);
+
+    // Per-arm highlight fills.
+    bool up_hot    = (vis_dy == -1);
+    bool down_hot  = (vis_dy == 1);
+    bool left_hot  = (vis_dx == -1);
+    bool right_hot = (vis_dx == 1);
+    int cap_len = ext - half_arm;
+    if (up_hot)    gfx_rect_rounded(cx - half_arm + 1, cy - ext + 1, arm - 2, cap_len, 0.18f, 4, diag_hot ? diag_arm_bg : card_bg);
+    if (down_hot)  gfx_rect_rounded(cx - half_arm + 1, cy + half_arm - 1, arm - 2, cap_len, 0.18f, 4, diag_hot ? diag_arm_bg : card_bg);
+    if (left_hot)  gfx_rect_rounded(cx - ext + 1, cy - half_arm + 1, cap_len, arm - 2, 0.18f, 4, diag_hot ? diag_arm_bg : card_bg);
+    if (right_hot) gfx_rect_rounded(cx + half_arm - 1, cy - half_arm + 1, cap_len, arm - 2, 0.18f, 4, diag_hot ? diag_arm_bg : card_bg);
+
+    // Directional triangles.
+    float c_off = (float)(ext * 66 / 100);
+    float c_sz  = (float)(arm * 22 / 100);
+    draw_dir_tri((float)cx, (float)cy - c_off,  0.0f, -1.0f, c_sz, up_hot    ? (diag_hot ? arrow_diag : arrow_hot) : arrow_idle);
+    draw_dir_tri((float)cx, (float)cy + c_off,  0.0f,  1.0f, c_sz, down_hot  ? (diag_hot ? arrow_diag : arrow_hot) : arrow_idle);
+    draw_dir_tri((float)cx - c_off, (float)cy, -1.0f,  0.0f, c_sz, left_hot  ? (diag_hot ? arrow_diag : arrow_hot) : arrow_idle);
+    draw_dir_tri((float)cx + c_off, (float)cy,  1.0f,  0.0f, c_sz, right_hot ? (diag_hot ? arrow_diag : arrow_hot) : arrow_idle);
+
+    // Center thumb dimple.
+    gfx_circle(cx, cy, (float)(arm * 32 / 100), (Color){ 24, 26, 34, 225 });
+    gfx_circle(cx, cy, (float)(arm * 22 / 100), (Color){ 16, 18, 25, 220 });
 }
 
 // Portrait mobile web primary handheld deck:
-//   Left  : 4-way D-pad (Up/Down/Left/Right with hold-to-repeat)
+//   Left  : Unified gamepad-style D-pad (8-way in overworld/combat, 4-way in menus,
+//           with continuous hold-and-slide movement)
 //   Right : ENTER (primary) stacked above ESC (back/cancel)
 // Hidden while keyboard, digits, or the More command drawer are open.
 static void chrome_portrait_pad(void) {
@@ -985,18 +1191,12 @@ static void chrome_portrait_pad(void) {
     if (btn < 32) return;
 
     int pad_x = margin_x;
-    int pad_y = zone_top + (zone_h - pad_sz) * 55 / 100;
+    int pad_y = zone_top;
     if (pad_y < zone_top) pad_y = zone_top;
     if (pad_y + pad_sz > zone_bot) pad_y = zone_bot - pad_sz;
 
-    // Subtle hub connecting the four D-pad directions visually.
-    gfx_rect_rounded(pad_x + btn + pgap, pad_y + btn + pgap, btn, btn,
-                     0.18f, 4, (Color){ 24, 26, 34, 195 });
-
-    pad_arrow_button(pad_x + btn + pgap,       pad_y,                    btn, 0, KEY_UP);
-    pad_arrow_button(pad_x + btn + pgap,       pad_y + 2 * (btn + pgap), btn, 1, KEY_DOWN);
-    pad_arrow_button(pad_x,                    pad_y + btn + pgap,       btn, 2, KEY_LEFT);
-    pad_arrow_button(pad_x + 2 * (btn + pgap), pad_y + btn + pgap,       btn, 3, KEY_RIGHT);
+    bool eight_way = (s_chrome & (TOUCH_CHROME_OVERWORLD | TOUCH_CHROME_COMBAT)) != 0;
+    draw_gamepad_dpad(pad_x, pad_y, pad_sz, eight_way);
 
     // Right column: ENTER on top, ESC cleanly below it (both aligned with D-pad).
     int right_avail = win_w - margin_x - (pad_x + pad_sz) - margin_x;
